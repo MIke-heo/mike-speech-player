@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-ver="v4-wordloop"><head><meta charset="utf-8">
+<html lang="zh-CN" data-ver="v5-av"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0d11">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -25,7 +25,11 @@ h1{font-size:15px;margin:0}
  background:#18202e;color:var(--ink);cursor:pointer;touch-action:manipulation;
  -webkit-tap-highlight-color:transparent}
 .btn.on{background:var(--blue);border-color:var(--blue);color:#08101d;font-weight:700}
+.btn.vol.on{background:#3d2f1a;border-color:#8a6a35;color:#ffcf95;font-weight:700}
 .btn.go{background:#1d2c1f;border-color:#31543a;color:#b8f0c6}
+.grp{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.grp em{font-style:normal;font-size:10.5px;color:var(--sub);letter-spacing:.02em}
+.grp + .grp{padding-left:9px;border-left:1px solid var(--line)}
 .tip{font-size:11px;color:var(--sub);margin-left:auto}
 main{max-width:680px;margin:0 auto;
  padding:0 calc(14px + env(safe-area-inset-right)) calc(60px + env(safe-area-inset-bottom))
@@ -73,10 +77,22 @@ h2.sec{font-size:12px;color:var(--blue);margin:16px 0 4px;padding-bottom:4px;
   <div class="meta">130 句 · 1,078 词 · 音频 8 分 23 秒 · 点一句＝循环读这句</div>
   <div class="meta hint">电脑：悬停单词看释义 · 手机：长按单词 · 点 ▶ 循环读单词，旁边 ⏸ 暂停</div>
   <div class="ctrl">
-    <button class="btn on" data-rate="1">1.0×</button>
-    <button class="btn" data-rate="0.75">0.75×</button>
-    <button class="btn go" id="cont">继续播放</button>
-    <button class="btn" id="stop">停止</button>
+    <span class="grp"><em>速度</em>
+      <button class="btn" data-rate="0.5">0.5×</button>
+      <button class="btn" data-rate="0.75">0.75×</button>
+      <button class="btn on" data-rate="1">1.0×</button>
+      <button class="btn" data-rate="1.5">1.5×</button>
+      <button class="btn" data-rate="2">2.0×</button>
+    </span>
+    <span class="grp"><em>音量</em>
+      <button class="btn vol" data-vol="0.75">75%</button>
+      <button class="btn vol on" data-vol="1">100%</button>
+      <button class="btn vol" data-vol="1.5">150%</button>
+    </span>
+    <span class="grp">
+      <button class="btn go" id="cont">继续播放</button>
+      <button class="btn" id="stop">停止</button>
+    </span>
     <span class="tip" id="tip">未播放</span>
   </div>
 </header>
@@ -266,6 +282,7 @@ function clear() {
 
 function playFrom(t) {
   var go = function () {
+    ensureGain();                       // also resumes the graph on iOS
     try { A.currentTime = t; } catch (e) {}
     var pr = A.play();
     if (pr && pr.catch) pr.catch(function () {});
@@ -369,7 +386,7 @@ function speakOnce(w, done) {
   try {
     var u = new SpeechSynthesisUtterance(w);
     u.lang = 'en-US';
-    u.rate = 0.85;
+    u.rate = Math.max(0.5, Math.min(2, 0.85 * (pref.rate || 1)));
     var v = voiceUS();
     if (v) u.voice = v;
     u.onend = finish;
@@ -508,11 +525,79 @@ document.addEventListener('touchmove', function () {
   if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
 }, {passive: true});
 
+/* ---------- speed & volume ---------- */
+var PREFS = 'mike_player_pref';
+var pref = {rate: 1, vol: 1};
+try {
+  var raw = localStorage.getItem(PREFS);
+  if (raw) { var o = JSON.parse(raw); if (o && o.rate) pref.rate = o.rate; if (o && o.vol) pref.vol = o.vol; }
+} catch (e) {}
+
+var AC = null, gainNode = null, mediaSrc = null;
+
+function savePref() { try { localStorage.setItem(PREFS, JSON.stringify(pref)); } catch (e) {} }
+
+/* <audio>.volume stops at 1.0, so 150% needs a Web Audio gain stage */
+function ensureGain() {
+  if (gainNode) { if (AC && AC.state === 'suspended') { try { AC.resume(); } catch (e) {} } return; }
+  var Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  try {
+    AC = new Ctx();
+    mediaSrc = AC.createMediaElementSource(A);
+    gainNode = AC.createGain();
+    var comp = AC.createDynamicsCompressor();   // soft limiter: 150% without hard clipping
+    comp.threshold.value = 0;      // only catches peaks above full scale (i.e. the 150% setting)
+    comp.knee.value = 0;
+    comp.ratio.value = 20;
+    comp.attack.value = 0.002;
+    comp.release.value = 0.15;
+    mediaSrc.connect(gainNode);
+    gainNode.connect(comp);
+    comp.connect(AC.destination);
+    gainNode.gain.value = pref.vol;
+    A.volume = 1;
+    if (AC.state === 'suspended') { try { AC.resume(); } catch (e) {} }
+  } catch (e) { gainNode = null; }
+}
+
+function markGroup(sel, btn) {
+  document.querySelectorAll(sel).forEach(function (x) { x.classList.remove('on'); });
+  if (btn) btn.classList.add('on');
+}
+
 document.querySelectorAll('[data-rate]').forEach(function (b) {
   b.addEventListener('click', function () {
-    A.playbackRate = parseFloat(b.dataset.rate);
-    document.querySelectorAll('[data-rate]').forEach(function (x) { x.classList.remove('on'); });
-    b.classList.add('on');
+    pref.rate = parseFloat(b.dataset.rate);
+    A.playbackRate = pref.rate;
+    savePref();
+    markGroup('[data-rate]', b);
   });
 });
+
+document.querySelectorAll('[data-vol]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    pref.vol = parseFloat(b.dataset.vol);
+    savePref();
+    ensureGain();
+    if (gainNode) gainNode.gain.value = pref.vol;
+    else A.volume = Math.min(1, pref.vol);   // 150% degrades to 100% if Web Audio is unavailable
+    markGroup('[data-vol]', b);
+  });
+});
+
+/* tiny read-only probe (used by automated checks; harmless for users) */
+window.__avState = function () {
+  return { rate: A.playbackRate, vol: pref.vol,
+           gain: gainNode ? gainNode.gain.value : null,
+           ac: AC ? AC.state : null, elVol: A.volume };
+};
+
+(function restorePrefs() {
+  var rb = document.querySelector('[data-rate="' + pref.rate + '"]');
+  if (rb) { A.playbackRate = pref.rate; markGroup('[data-rate]', rb); }
+  var vb = document.querySelector('[data-vol="' + pref.vol + '"]');
+  if (vb) { markGroup('[data-vol]', vb); }
+  A.volume = Math.min(1, pref.vol);
+})();
 </script></body></html>
